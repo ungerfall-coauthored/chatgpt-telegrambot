@@ -140,6 +140,25 @@ public class OnThisDayLiveTests
             await task.Execute();
             Assert.Single(outgoing);
 
+            var resilientClient = Substitute.For<IChatCompletionClient>();
+            var longSummary = new string('a', 600);
+            resilientClient.CompleteAsync(Arg.Any<ChatCompletionRequest>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    using var payload = System.Text.Json.JsonDocument.Parse(
+                        call.Arg<ChatCompletionRequest>().Messages.Single(message => message.Role == "user").Content);
+                    return payload.RootElement.GetProperty("Year").GetInt32() == 2020
+                        ? new ChatCompletionResult(true, longSummary, "stop")
+                        : new ChatCompletionResult(true, "Filtered output", "contentfilter");
+                });
+            using var resilientSummary = new SummaryOpenAiClient(resilientClient, "synthetic");
+            var resilient = new OnThisDay(new OnThisDayOptions { ChatId = -1 }, options, history,
+                resilientSummary, executions, bot, NullLogger<OnThisDay>.Instance);
+            var resilientOutput = await resilient.Compose(-1, new DateOnly(2025, 2, 28), timeout.Token);
+            Assert.Contains($"2020: {new string('a', 393)}…", resilientOutput);
+            Assert.Contains("2024: Не удалось сформировать сводку.", resilientOutput);
+            await resilientClient.Received(2).CompleteAsync(Arg.Any<ChatCompletionRequest>(), Arg.Any<CancellationToken>());
+
             Assert.True(await history.SaveMessage(Record(50, 42,
                 new DateTime(2021, 2, 28, 10, 0, 0, DateTimeKind.Utc),
                 string.Concat(Enumerable.Repeat("oversized day content ", 300))), timeout.Token));
