@@ -55,12 +55,12 @@ def azure(*arguments):
     return result.stdout.strip()
 
 
-def context(environ=os.environ):
+def context(environ=os.environ, *, allow_default_target=False):
     if environ.get("GITHUB_REPOSITORY") != REPOSITORY or environ.get("GITHUB_REF") != "refs/heads/master":
         raise ValueError("Deployment is restricted to the fork's master branch")
     sha = environ.get("GITHUB_SHA", "")
-    app = environ.get("AZURE_FUNCTIONAPP_NAME", "")
-    group = environ.get("AZURE_RESOURCE_GROUP", "")
+    app = environ.get("AZURE_FUNCTIONAPP_NAME", "") or (DEPLOYMENT_APP if allow_default_target else "")
+    group = environ.get("AZURE_RESOURCE_GROUP", "") or (DEPLOYMENT_GROUP if allow_default_target else "")
     if not re.fullmatch(r"[a-f0-9]{40}", sha):
         raise ValueError("GITHUB_SHA must be a full deployed commit SHA")
     if app != DEPLOYMENT_APP or group != DEPLOYMENT_GROUP:
@@ -95,6 +95,39 @@ def request(url):
         if len(body) > 65536:
             raise ValueError("Unexpectedly large deployment response")
         return response.status, body
+
+
+def deployment_required(url, sha, event, *, repository=None):
+    if event == "workflow_dispatch":
+        return True
+    if event != "push":
+        raise ValueError("Unsupported deployment event")
+    try:
+        status, body = request(f"{url}/api/health?deployment-plan={sha}")
+        health = json.loads(body)
+        deployed = health.get("version") if isinstance(health, dict) else None
+        if (status != 200 or not isinstance(health, dict) or health.get("status") != "ready"
+                or not isinstance(deployed, str) or not re.fullmatch(r"[a-f0-9]{40}", deployed)):
+            raise ValueError("Invalid health response")
+        ancestor = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", deployed, sha],
+            cwd=repository, capture_output=True, check=False, timeout=30,
+        )
+        if ancestor.returncode != 0:
+            raise ValueError("Deployed commit is not an available ancestor")
+        diff = subprocess.run(
+            ["git", "diff", "--no-renames", "--name-only", "-z", deployed, sha, "--"],
+            cwd=repository, capture_output=True, check=True, timeout=30,
+        )
+        paths = diff.stdout.decode("utf-8").split("\0")
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        raise RuntimeError("Cannot verify the deployed baseline; automatic deployment was not started") from error
+    return any(not non_runtime_path(path) for path in paths if path)
+
+
+def non_runtime_path(path):
+    return (path.startswith("docs/") or path.startswith("tests/")
+            or "/" not in path and path.lower().endswith(".md"))
 
 
 def configure_conversation_policy(app, group):
@@ -266,7 +299,7 @@ def announce(app, group, sha, url, runner):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("package", "validate", "configure", "announce"))
+    parser.add_argument("phase", choices=("package", "plan", "validate", "configure", "announce"))
     parser.add_argument("--source")
     parser.add_argument("--destination")
     parser.add_argument("--runner")
@@ -280,7 +313,14 @@ def main():
                 output.write(f"sha256={digest}\n")
         print(f"Packaged Function SHA-256: {digest}")
         return
-    app, group, sha = context()
+    app, group, sha = context(allow_default_target=args.phase == "plan")
+    if args.phase == "plan":
+        deploy = deployment_required(f"https://{app}.azurewebsites.net", sha, os.environ.get("GITHUB_EVENT_NAME"))
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"deploy={'true' if deploy else 'false'}\n")
+        print("Runtime changes require deployment." if deploy
+              else "Only documentation or tests differ from the deployed revision; skipping deployment.")
+        return
     url = target(app, group)
     if args.phase == "validate":
         announcement_environment(app, group)
