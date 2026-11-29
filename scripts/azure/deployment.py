@@ -55,12 +55,12 @@ def azure(*arguments):
     return result.stdout.strip()
 
 
-def context(environ=os.environ):
+def context(environ=os.environ, *, allow_default_target=False):
     if environ.get("GITHUB_REPOSITORY") != REPOSITORY or environ.get("GITHUB_REF") != "refs/heads/master":
         raise ValueError("Deployment is restricted to the fork's master branch")
     sha = environ.get("GITHUB_SHA", "")
-    app = environ.get("AZURE_FUNCTIONAPP_NAME", "")
-    group = environ.get("AZURE_RESOURCE_GROUP", "")
+    app = environ.get("AZURE_FUNCTIONAPP_NAME", "") or (DEPLOYMENT_APP if allow_default_target else "")
+    group = environ.get("AZURE_RESOURCE_GROUP", "") or (DEPLOYMENT_GROUP if allow_default_target else "")
     if not re.fullmatch(r"[a-f0-9]{40}", sha):
         raise ValueError("GITHUB_SHA must be a full deployed commit SHA")
     if app != DEPLOYMENT_APP or group != DEPLOYMENT_GROUP:
@@ -313,7 +313,7 @@ def main():
                 output.write(f"sha256={digest}\n")
         print(f"Packaged Function SHA-256: {digest}")
         return
-    app, group, sha = context()
+    app, group, sha = context(allow_default_target=args.phase == "plan")
     if args.phase == "plan":
         deploy = deployment_required(f"https://{app}.azurewebsites.net", sha, os.environ.get("GITHUB_EVENT_NAME"))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

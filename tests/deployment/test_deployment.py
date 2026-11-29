@@ -84,6 +84,19 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             deployment.deployment_required(URL, SHA, "pull_request")
 
+    def test_plan_context_uses_only_the_approved_target_when_environment_vars_are_unavailable(self):
+        environment = {
+            "GITHUB_REPOSITORY": deployment.REPOSITORY,
+            "GITHUB_REF": "refs/heads/master",
+            "GITHUB_SHA": SHA,
+        }
+        self.assertEqual(
+            (APP, GROUP, SHA),
+            deployment.context(environment, allow_default_target=True),
+        )
+        with self.assertRaises(ValueError):
+            deployment.context(environment)
+
     @unittest.skipUnless(os.environ.get("DEPLOYMENT_PLAN_LIVE_TEST") == "1", "Live deployment plan test is not enabled")
     def test_live_deployment_plan_reads_hosted_version(self):
         root = Path(__file__).resolve().parents[2]
@@ -93,8 +106,7 @@ class DeploymentTests(unittest.TestCase):
             output = Path(directory) / "output"
             environment = {
                 **os.environ, "GITHUB_REPOSITORY": deployment.REPOSITORY, "GITHUB_REF": "refs/heads/master",
-                "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": "push", "AZURE_FUNCTIONAPP_NAME": APP,
-                "AZURE_RESOURCE_GROUP": GROUP, "GITHUB_OUTPUT": str(output),
+                "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": "push", "GITHUB_OUTPUT": str(output),
             }
             subprocess.run([sys.executable, "-B", str(root / "scripts/azure/deployment.py"), "plan"],
                            cwd=root, env=environment, capture_output=True, check=True, timeout=30)
