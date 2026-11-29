@@ -22,7 +22,7 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.15" />
     <PackageReference Include="SharpToken" Version="2.0.3" />
-    <PackageReference Include="Telegram.Bot" Version="22.10.3.3" />
+    <PackageReference Include="Telegram.Bot" Version="22.10.5" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\application\Ungerfall.ChatGpt.TelegramBot.csproj" />

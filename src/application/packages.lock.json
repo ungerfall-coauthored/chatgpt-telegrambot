@@ -80,9 +80,9 @@
       },
       "Telegram.Bot": {
         "type": "Direct",
-        "requested": "[22.10.3.3, )",
-        "resolved": "22.10.3.3",
-        "contentHash": "PccInJPmpOabaRnAJp9Dz04qWBQ03AW7ImT0+SBaCDXkuhOazkKVvpXFpKpuyx3qzz4Ul2PqRitgeHcR1ko8zA==",
+        "requested": "[22.10.5, )",
+        "resolved": "22.10.5",
+        "contentHash": "blZvVvzMVGRCgQOehDwsoIJfMOmtCS2wa9CZM6nYCZtt867pivibHPgKDIMitP37WB5Gmlg+M1ip1KsM2g8ltQ==",
         "dependencies": {
           "Microsoft.Extensions.Options": "8.0.0"
         }
