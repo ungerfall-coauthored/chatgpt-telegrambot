@@ -26,6 +26,33 @@ public class OnThisDayTests
         Assert.Null(OnThisDay.Period(new DateOnly(2024, 2, 29), 2023));
     }
 
+    [Theory]
+    [InlineData(20)]
+    [InlineData(100)]
+    public async Task RecapFitsInAtMostTwoPlainMessagesWithoutSplittingSurrogates(int years)
+    {
+        var lines = Enumerable.Range(1900, years).Select(year => $"{year}: {string.Concat(Enumerable.Repeat("😀", 600))}").ToArray();
+        var recap = OnThisDay.FormatRecap(lines);
+        Assert.All(lines, line => Assert.Contains(line[..5], recap));
+        Assert.Contains("…", recap);
+        var sent = new List<string>();
+        var bot = Substitute.For<ITelegramBotClient>();
+        bot.SendRequest<Message>(Arg.Any<SendMessageRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                sent.Add(call.Arg<SendMessageRequest>().Text);
+                return new Message();
+            });
+        await bot.SendResponse(-1, recap);
+        Assert.InRange(sent.Count, 1, 2);
+        Assert.Equal(recap, string.Concat(sent));
+        Assert.All(sent, text =>
+        {
+            Assert.InRange(text.Length, 1, 4096);
+            Assert.False(char.IsHighSurrogate(text[^1]));
+        });
+    }
+
     [Fact]
     public async Task ConsentIsCheckedBeforeEverySplitMessage()
     {

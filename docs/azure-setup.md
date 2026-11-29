@@ -180,10 +180,13 @@ original, it sends all imported, consenting, non-forwarded text messages in the
 local calendar day to one model request for that year. Live-captured originals
 are not included. If that day's messages exceed the bounded
 query or model input limit, the year is marked unavailable instead of silently
-sampling. Empty years say no text is available in the archive, not that nothing
-happened. The recap has a “В этот день:” heading and expandable details where
-Telegram supports rich messages; otherwise it falls back to plain text, split
-into messages when necessary.
+sampling. A failed, filtered or truncated model response marks that year
+unavailable without suppressing the other years. Empty years say no text is
+available in the archive, not that nothing happened. Generated paragraphs are
+shortened with an ellipsis when necessary to fit the recap into at most two
+Telegram messages. The recap has a “В этот день:” heading and expandable
+details where Telegram supports rich messages; otherwise it falls back to
+plain text.
 On February 28 in a
 non-leap year, both February 28 and 29 of leap years are included; on February
 29, non-leap years are explicitly identified. No vector index is required.
