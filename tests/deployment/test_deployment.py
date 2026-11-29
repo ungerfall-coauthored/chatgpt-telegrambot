@@ -2,7 +2,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +31,75 @@ def health(version=SHA, **values):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_deployment_plan_compares_deployed_revision_and_detects_renames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", *args], cwd=root, check=True, capture_output=True, text=True,
+                ).stdout.strip()
+
+            def commit(message):
+                git("add", "-A")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            (root / "src").mkdir()
+            (root / "src" / "app.cs").write_text("initial")
+            baseline = commit("baseline")
+            (root / "docs").mkdir()
+            (root / "docs" / "guide.md").write_text("guide")
+            (root / "tests").mkdir()
+            (root / "tests" / "test.py").write_text("test")
+            (root / "README.md").write_text("readme")
+            docs = commit("docs and tests")
+            with patch.object(deployment, "request", return_value=health(baseline)):
+                self.assertFalse(deployment.deployment_required(URL, docs, "push", repository=root))
+            (root / "src" / "app.cs").write_text("changed")
+            commit("runtime")
+            (root / "docs" / "guide.md").write_text("new guide")
+            current = commit("later docs")
+            with patch.object(deployment, "request", return_value=health(baseline)):
+                self.assertTrue(deployment.deployment_required(URL, current, "push", repository=root))
+            git("mv", "docs/guide.md", "src/guide.md")
+            renamed = commit("move docs to runtime")
+            with patch.object(deployment, "request", return_value=health(current)):
+                self.assertTrue(deployment.deployment_required(URL, renamed, "push", repository=root))
+            with patch.object(deployment, "request", return_value=health("b" * 40)):
+                with self.assertRaises(RuntimeError):
+                    deployment.deployment_required(URL, current, "push", repository=root)
+
+    def test_deployment_plan_fails_closed_and_manual_dispatch_forces_deployment(self):
+        for response in ((503, b"{}"), (200, b"[]"), health("invalid"), (200, b"not-json")):
+            with self.subTest(response=response), patch.object(deployment, "request", return_value=response):
+                with self.assertRaises(RuntimeError):
+                    deployment.deployment_required(URL, SHA, "push")
+        with patch.object(deployment, "request", side_effect=OSError("unavailable")):
+            with self.assertRaises(RuntimeError):
+                deployment.deployment_required(URL, SHA, "push")
+            self.assertTrue(deployment.deployment_required(URL, SHA, "workflow_dispatch"))
+        with self.assertRaises(ValueError):
+            deployment.deployment_required(URL, SHA, "pull_request")
+
+    @unittest.skipUnless(os.environ.get("DEPLOYMENT_PLAN_LIVE_TEST") == "1", "Live deployment plan test is not enabled")
+    def test_live_deployment_plan_reads_hosted_version(self):
+        root = Path(__file__).resolve().parents[2]
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
+                             text=True, check=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            environment = {
+                **os.environ, "GITHUB_REPOSITORY": deployment.REPOSITORY, "GITHUB_REF": "refs/heads/master",
+                "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": "push", "AZURE_FUNCTIONAPP_NAME": APP,
+                "AZURE_RESOURCE_GROUP": GROUP, "GITHUB_OUTPUT": str(output),
+            }
+            subprocess.run([sys.executable, "-B", str(root / "scripts/azure/deployment.py"), "plan"],
+                           cwd=root, env=environment, capture_output=True, check=True, timeout=30)
+            self.assertIn(output.read_text(), ("deploy=true\n", "deploy=false\n"))
+
     def test_package_keeps_binding_files_at_zip_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

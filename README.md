@@ -15,13 +15,17 @@ It stores conversation history in Cosmos DB.
   - Azure Functions with serverless deployment and scaling using Telegram bot webhooks.
   
 ## Sequence diagram
-![plantuml](docs/sequence-diagram.svg)
+
+See [sequence diagrams](docs/sequence-diagram.md) for message handling,
+durable history, indexing and the daily recap.
 
 ## Fork setup
 
 See [Azure setup, live tests and fork deployment](docs/azure-setup.md).
-The fork's CI runs offline tests; deployment is manual, restricted to the fork's
-`master` branch, and requires a separately configured Azure test environment.
+The fork's CI runs offline tests. When enabled and configured, deployment runs
+on pushes to the fork's `master` branch when runtime files differ from the
+deployed revision. Documentation-only and test-only changes skip deployment;
+a manual dispatch from `master` still deploys.
 
 Model instructions are configured in `src/application/prompts.json`. The
 file is published with each executable and validated at startup; changing it

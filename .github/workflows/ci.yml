@@ -58,12 +58,46 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  deploy:
+  plan:
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.repository == 'ungerfall-coauthored/chatgpt-telegrambot'
       && github.ref == 'refs/heads/master' && vars.AZURE_DEPLOYMENT_ENABLED == 'true'
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      deploy: ${{ steps.plan.outputs.deploy }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check deployment is still current
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api repos/ungerfall-coauthored/chatgpt-telegrambot/git/ref/heads/master --jq .object.sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'deploy=false' >> "$GITHUB_OUTPUT"
+            echo 'Superseded commit: skipping deployment.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Determine whether deployment is needed
+        id: plan
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          AZURE_FUNCTIONAPP_NAME: ${{ vars.AZURE_FUNCTIONAPP_NAME }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+        run: python3 scripts/azure/deployment.py plan
+
+  deploy:
+    if: needs.plan.outputs.deploy == 'true'
+    needs: [build, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: fork-test

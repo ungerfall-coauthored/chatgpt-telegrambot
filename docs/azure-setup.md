@@ -1,5 +1,14 @@
 # Azure setup and fork deployment
 
+The fork's CI always builds and runs offline tests. On a `master` push, it
+compares the hosted health endpoint's deployed commit with the new commit and
+skips deployment only when all differences are under `docs/`, `tests/`, or
+root Markdown files. Workflow, deployment and other changes still deploy.
+This comparison includes pending changes from earlier commits, not just the
+latest push. If the hosted revision or its ancestry cannot be verified,
+automatic deployment fails rather than guessing. A manual `master` workflow
+dispatch requests deployment regardless of the changed files.
+
 This fork incorporates [the upstream change](https://github.com/Ungerfall/chatgpt-telegrambot/pull/17).
 For an isolated test environment, use separate resources and a separate Telegram
 bot. The replacement procedure in section 3 instead targets only the approved
@@ -166,9 +175,10 @@ disabled until `OnThisDayChatId` is set privately to one group already enabled
 in `HistoryChats`; do not set it until the group and deployment are approved.
 Before release, verify the hosted timer uses UTC (`WEBSITE_TIME_ZONE` unset or
 UTC); local settings alone do not prove the hosted timer timezone.
-For each previous year starting with the earliest available consenting original,
-it sends all imported, consenting, non-forwarded text messages in the local calendar day
-to one model request for that year. If that day's messages exceed the bounded
+For each previous year starting with the earliest available consenting imported
+original, it sends all imported, consenting, non-forwarded text messages in the
+local calendar day to one model request for that year. Live-captured originals
+are not included. If that day's messages exceed the bounded
 query or model input limit, the year is marked unavailable instead of silently
 sampling. Empty years say no text is available in the archive, not that nothing
 happened. The recap has a “В этот день:” heading and expandable details where
