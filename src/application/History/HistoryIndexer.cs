@@ -22,8 +22,8 @@ public sealed class HistoryIndexer(HistoryRepository repository, HistoryOptions 
         var work = await repository.GetWork(dispatch.ChatId, dispatch.WorkId, timeout.Token);
         if (work == null || work.Version != dispatch.Version || work.IndexedVersion == work.Version) return;
         var before = repository.RequestUnits;
-        var reservation = await repository.ReserveBudget(0.1m, timeout.Token)
-            ?? throw new InvalidOperationException("History indexing paused: monthly budget exhausted.");
+        var reservation = await repository.ReserveBudget(0.1m, timeout.Token);
+        if (reservation == null) return;
         var tokens = 0;
         var providerUncertain = false;
         try

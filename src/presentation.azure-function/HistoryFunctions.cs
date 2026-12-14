@@ -23,18 +23,21 @@ public sealed class HistoryFunctions(HistoryRepository repository, HistoryOption
             var purges = await repository.Query<HistoryConsent>(chat, new QueryDefinition(
                 "SELECT TOP 4 * FROM c WHERE c.kind = 'consent' AND c.purging = true"), 4, cancellation);
             foreach (var purge in purges) await privacy.ResumeForget(chat, purge.UserId, cancellation);
-            var work = await repository.Query<HistoryWork>(chat, new QueryDefinition(
-                "SELECT TOP 16 * FROM c WHERE c.kind = 'work' AND c.version > c.indexedVersion AND c.dueUtc <= @now "
-                + "AND (IS_NULL(c.dispatchUntilUtc) OR NOT IS_DEFINED(c.dispatchUntilUtc) OR c.dispatchUntilUtc < @now) ORDER BY c.priority ASC")
-                .WithParameter("@now", DateTime.UtcNow.ToString("O")), 16, cancellation);
-            foreach (var item in work)
+            if (await repository.CanReserveBudget(0.1m, cancellation))
             {
-                var current = await repository.GetWork(chat, item.Id, cancellation);
-                if (current == null || current.Version == current.IndexedVersion || current.DispatchUntilUtc > DateTime.UtcNow) continue;
-                current.DispatchUntilUtc = DateTime.UtcNow.AddMinutes(5);
-                if (!await repository.SaveWork(current, cancellation)) continue;
-                var payload = new HistoryDispatch(chat, current.Id, current.Version);
-                await HistoryQueueClient.Send(sender, payload, cancellation);
+                var work = await repository.Query<HistoryWork>(chat, new QueryDefinition(
+                    "SELECT TOP 16 * FROM c WHERE c.kind = 'work' AND c.version > c.indexedVersion AND c.dueUtc <= @now "
+                    + "AND (IS_NULL(c.dispatchUntilUtc) OR NOT IS_DEFINED(c.dispatchUntilUtc) OR c.dispatchUntilUtc < @now) ORDER BY c.priority ASC")
+                    .WithParameter("@now", DateTime.UtcNow.ToString("O")), 16, cancellation);
+                foreach (var item in work)
+                {
+                    var current = await repository.GetWork(chat, item.Id, cancellation);
+                    if (current == null || current.Version == current.IndexedVersion || current.DispatchUntilUtc > DateTime.UtcNow) continue;
+                    current.DispatchUntilUtc = DateTime.UtcNow.AddMinutes(5);
+                    if (!await repository.SaveWork(current, cancellation)) continue;
+                    var payload = new HistoryDispatch(chat, current.Id, current.Version);
+                    await HistoryQueueClient.Send(sender, payload, cancellation);
+                }
             }
             if (DateTime.UtcNow.Minute % 5 == 0)
             {

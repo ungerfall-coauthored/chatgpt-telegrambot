@@ -2,6 +2,8 @@ using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
+using Telegram.Bot.Requests;
+using Telegram.Bot.Types;
 using Ungerfall.ChatGpt.TelegramBot.Commands;
 using Ungerfall.ChatGpt.TelegramBot.Abstractions;
 using Ungerfall.ChatGpt.TelegramBot.Configuration;
@@ -200,5 +202,75 @@ public class CompletionSettingsTests
             Arg.Is<ChatCompletionRequest>(r => r.Model == "test-summary" && r.Temperature == null && r.MaxCompletionTokens == 4096),
             Arg.Any<CancellationToken>());
         await cache.Received(shouldCache ? 1 : 0).CompleteTldr(Arg.Any<TldrCache>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TldrBoundsLongOutputWithoutSplittingEmoji()
+    {
+        var repository = Substitute.For<ITelegramMessageRepository>();
+        repository.Get(123, Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(
+            new[] { new TelegramMessage { User = "friend", Message = "hello" } }.ToAsyncEnumerable());
+        var client = Substitute.For<IChatCompletionClient>();
+        client.CompleteAsync(Arg.Any<ChatCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new ChatCompletionResult(true, new string('a', 498) + "😀" + new string('b', 500), "stop"));
+        var cache = Substitute.For<ITimedTaskExecutionRepository>();
+        cache.BeginTldr(123, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new TldrCache());
+        var whitelist = Substitute.For<IWhitelist>();
+        whitelist.GetSummarySystemRoleMessage(123).Returns("system");
+        var bot = Substitute.For<ITelegramBotClient>();
+        SendMessageRequest? sent = null;
+        bot.SendRequest<Message>(Arg.Do<SendMessageRequest>(request => sent = request), Arg.Any<CancellationToken>())
+            .Returns(new Message());
+        var settings = TestAzureSettings.Create();
+        var command = new TooLongDidNotReadToday(repository, new TokenCounter(),
+            new SummaryOpenAiClient(client, settings.SummaryDeployment, settings.Summary),
+            NullLogger<TooLongDidNotReadToday>.Instance, bot, whitelist, cache, settings);
+
+        await command.Execute(123);
+
+        Assert.NotNull(sent);
+        var body = sent.Text.Split(Environment.NewLine)[0];
+        Assert.True(body.Length <= 500);
+        Assert.EndsWith("…", body);
+        Assert.False(char.IsHighSurrogate(body[^2]));
+        await cache.Received(1).CompleteTldr(Arg.Is<TldrCache>(entry => entry.Summary == body), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TldrKeepsLaterBatchesWhenSummariesExceedTheLimit()
+    {
+        var repository = Substitute.For<ITelegramMessageRepository>();
+        repository.Get(123, Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(new[]
+        {
+            new TelegramMessage { User = "friend", Message = "FIRST-" + new string('a', 500), MessageId = 1 },
+            new TelegramMessage { User = "friend", Message = "LATER-" + new string('b', 500), MessageId = 2 },
+        }.ToAsyncEnumerable());
+        var counter = Substitute.For<ITokenCounter>();
+        counter.Count(Arg.Any<string>()).Returns(call => ((string)call[0]).Length);
+        var client = Substitute.For<IChatCompletionClient>();
+        client.CompleteAsync(Arg.Any<ChatCompletionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => new ChatCompletionResult(true,
+                (((ChatCompletionRequest)call[0]).Messages.Any(m => m.Content?.Contains("LATER-") == true)
+                    ? "LATER " : "FIRST ") + new string('x', 300), "stop"));
+        var cache = Substitute.For<ITimedTaskExecutionRepository>();
+        cache.BeginTldr(123, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new TldrCache());
+        var whitelist = Substitute.For<IWhitelist>();
+        whitelist.GetSummarySystemRoleMessage(123).Returns("system");
+        var bot = Substitute.For<ITelegramBotClient>();
+        SendMessageRequest? sent = null;
+        bot.SendRequest<Message>(Arg.Do<SendMessageRequest>(request => sent = request), Arg.Any<CancellationToken>())
+            .Returns(new Message());
+        var settings = TestAzureSettings.Create(summary: new CompletionSettings(inputTokens: 1024));
+        var command = new TooLongDidNotReadToday(repository, counter,
+            new SummaryOpenAiClient(client, settings.SummaryDeployment, settings.Summary),
+            NullLogger<TooLongDidNotReadToday>.Instance, bot, whitelist, cache, settings);
+
+        await command.Execute(123);
+
+        Assert.NotNull(sent);
+        var body = sent.Text[..sent.Text.LastIndexOf(Environment.NewLine, StringComparison.Ordinal)];
+        Assert.True(body.Length <= 500);
+        Assert.Contains("FIRST", body);
+        Assert.Contains("LATER", body);
     }
 }

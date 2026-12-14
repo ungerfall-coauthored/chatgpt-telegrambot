@@ -39,6 +39,8 @@ public sealed class OnThisDay(
     private const int MaxMessagesPerDay = 5000;
     private const int MaxConcurrentRequests = 3;
     private const string Heading = "В этот день:\n";
+    private const string NoHistory = Heading + "В доступном архиве нет сообщений за прошлые годы.";
+    private const string BudgetUnavailable = Heading + "Архив временно недоступен: исчерпан лимит обращений.";
     private const int MaxRecapLength = 8191;
     private const int MaxYearLength = 400;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -52,11 +54,24 @@ public sealed class OnThisDay(
         try
         {
             if (await executions.Exists(chatId, "On this day", now, timeout.Token)) return;
-            var result = await ComposeWithConsent(chatId, localDate, timeout.Token);
-            if (result == null) return;
+            Recap result;
+            try
+            {
+                result = await ComposeWithConsent(chatId, localDate, timeout.Token)
+                    ?? new Recap(NoHistory, new Dictionary<long, string?>());
+            }
+            catch (HistoryBudgetExhaustedException)
+            {
+                logger.LogWarning("On-this-day archive reads are paused by the monthly history budget.");
+                result = new Recap(BudgetUnavailable, new Dictionary<long, string?>());
+            }
             var before = history.RequestUnits;
-            var reservation = await history.ReserveBudget(0.1m, timeout.Token)
-                ?? throw new InvalidOperationException("History reads are paused by the monthly budget.");
+            var reservation = result.Generations.Count == 0 ? null : await history.ReserveBudget(0.1m, timeout.Token);
+            if (result.Generations.Count != 0 && reservation == null)
+            {
+                logger.LogWarning("On-this-day archive reads are paused by the monthly history budget.");
+                result = new Recap(BudgetUnavailable, new Dictionary<long, string?>());
+            }
             try
             {
                 try
@@ -71,14 +86,17 @@ public sealed class OnThisDay(
                 {
                     return;
                 }
-                await bot.SendResponse(chatId, result.Message, useRich: true,
+                await bot.SendResponse(chatId, result.Message, useRich: result.Generations.Count != 0,
                     cancellationToken: timeout.Token,
                     beforeSend: cancellation => CheckConsent(chatId, result.Generations, cancellation));
             }
             finally
             {
-                using var billing = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                await history.SettleBudget(reservation, HistoryRepository.RuCost(history.RequestUnits - before + 7), billing.Token);
+                if (reservation != null)
+                {
+                    using var billing = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    await history.SettleBudget(reservation, HistoryRepository.RuCost(history.RequestUnits - before + 7), billing.Token);
+                }
             }
         }
         catch (Exception error)
@@ -96,7 +114,7 @@ public sealed class OnThisDay(
         if (!historyOptions.Allows(chatId)) throw new InvalidOperationException("History is not enabled for this chat.");
         var before = history.RequestUnits;
         var reservation = await history.ReserveBudget(0.1m, cancellation)
-            ?? throw new InvalidOperationException("History reads are paused by the monthly budget.");
+            ?? throw new HistoryBudgetExhaustedException();
         try
         {
             var authors = (await history.Query<long>(chatId, new QueryDefinition(
@@ -260,4 +278,5 @@ public sealed class OnThisDay(
 
     private sealed record YearBatch(int Year, string[] Texts, bool DateExists, bool TooLarge);
     private sealed record Recap(string Message, IReadOnlyDictionary<long, string?> Generations);
+    private sealed class HistoryBudgetExhaustedException : InvalidOperationException;
 }

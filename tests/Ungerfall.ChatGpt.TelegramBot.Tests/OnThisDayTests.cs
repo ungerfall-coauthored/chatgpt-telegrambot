@@ -12,6 +12,7 @@ public class OnThisDayTests
     [InlineData(2025, 2, 28, 2023, "2023-02-27T21:00:00", "2023-02-28T21:00:00")]
     [InlineData(2024, 2, 28, 2020, "2020-02-27T21:00:00", "2020-02-28T21:00:00")]
     [InlineData(2024, 1, 1, 2022, "2021-12-31T21:00:00", "2022-01-01T21:00:00")]
+    [InlineData(2026, 12, 14, 2025, "2025-12-13T21:00:00", "2025-12-14T21:00:00")]
     public void PeriodUsesLocalDayAndRequestedLeapDayPolicy(
         int currentYear, int month, int day, int previousYear, string start, string end)
     {

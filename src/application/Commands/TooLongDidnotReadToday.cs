@@ -19,6 +19,7 @@ namespace Ungerfall.ChatGpt.TelegramBot.Commands;
 public class TooLongDidNotReadToday
 {
     private const int MaxConcurrentRequests = 4;
+    private const int MaxSummaryLength = 500;
     private readonly ITelegramMessageRepository _history;
     private readonly ITokenCounter _tokenCounter;
     private readonly ITelegramBotClient _botClient;
@@ -103,7 +104,7 @@ public class TooLongDidNotReadToday
                             concurrencyLimit.Release();
                         }
                     }));
-                    summary = string.Join(NewLine, summaries.Select(x => x.Text));
+                    summary = CombineSummaries(summaries.Select(x => x.Text).ToArray());
                     if (summaries.All(x => x.Successful))
                     {
                         cache.Summary = summary;
@@ -140,6 +141,32 @@ public class TooLongDidNotReadToday
     {
         try { await _cache.ReleaseTldr(cache, CancellationToken.None); }
         catch (CosmosException ex) { _logger.LogError(ex, "Unable to release TLDR generation for chat {ChatId}", cache.ChatId); }
+    }
+
+    private static string CombineSummaries(string[] summaries)
+    {
+        var combined = string.Join(NewLine, summaries);
+        if (combined.Length <= MaxSummaryLength) return combined;
+        var remaining = MaxSummaryLength - (summaries.Length - 1) * NewLine.Length;
+        if (remaining / summaries.Length < 8)
+            return "Слишком много переписки для короткой сводки; посмотрите сообщения чата.";
+        var shortened = new string[summaries.Length];
+        for (var i = 0; i < summaries.Length; i++)
+        {
+            shortened[i] = Shorten(summaries[i], remaining / (summaries.Length - i));
+            remaining -= shortened[i].Length;
+        }
+        return string.Join(NewLine, shortened);
+    }
+
+    private static string Shorten(string text, int limit)
+    {
+        if (text.Length <= limit) return text;
+        var end = limit - 1;
+        if (char.IsHighSurrogate(text[end - 1]) && char.IsLowSurrogate(text[end])) end--;
+        var space = text.LastIndexOf(' ', end - 1, end);
+        if (space >= end * 3 / 4) end = space;
+        return text[..end].TrimEnd() + "…";
     }
 
     private async IAsyncEnumerable<Database.TelegramMessage> GetHistory(
