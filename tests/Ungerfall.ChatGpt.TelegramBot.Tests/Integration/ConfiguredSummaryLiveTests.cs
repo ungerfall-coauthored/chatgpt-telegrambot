@@ -101,7 +101,9 @@ public class ConfiguredSummaryLiveTests
         var whitelist = Substitute.For<IWhitelist>();
         whitelist.GetSummarySystemRoleMessage(-1).Returns(PromptCatalog.Load().Summaries.DefaultSystem);
         var bot = Substitute.For<ITelegramBotClient>();
-        bot.SendRequest<Message>(Arg.Any<SendMessageRequest>(), Arg.Any<CancellationToken>()).Returns(new Message { Id = 1 });
+        var sent = new List<string>();
+        bot.SendRequest<Message>(Arg.Do<SendMessageRequest>(request => sent.Add(request.Text)),
+            Arg.Any<CancellationToken>()).Returns(new Message { Id = 1 });
         var cache = Substitute.For<ITimedTaskExecutionRepository>();
         cache.BeginTldr(-1, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new TldrCache());
         var chats = Substitute.For<DailySummaryChats>();
@@ -114,6 +116,8 @@ public class ConfiguredSummaryLiveTests
         await cache.Received(1).Create(Arg.Any<TimedTaskExecution>(), Arg.Any<CancellationToken>());
         await cache.Received(1).CompleteTldr(Arg.Any<TldrCache>(), Arg.Any<CancellationToken>());
         await bot.Received(2).SendRequest<Message>(Arg.Any<SendMessageRequest>(), Arg.Any<CancellationToken>());
+        Assert.Equal(2, sent.Count);
+        Assert.True(sent[1].Split(Environment.NewLine)[0].Length <= 500);
     }
 
     [SkippableFact]

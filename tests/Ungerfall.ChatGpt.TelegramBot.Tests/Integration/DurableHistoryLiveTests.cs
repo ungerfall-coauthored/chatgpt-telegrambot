@@ -4,6 +4,7 @@ using Ungerfall.ChatGpt.TelegramBot.History;
 using System.Collections.ObjectModel;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Ungerfall.ChatGpt.TelegramBot.AzureFunction;
 
 namespace Ungerfall.ChatGpt.TelegramBot.Tests.Integration;
 
@@ -595,6 +596,96 @@ public class DurableHistoryLiveTests
             }
         }
     }
+    [SkippableFact]
+    public async Task ExhaustedBudgetPausesIndexingButPreservesPurgesAndResumes()
+    {
+        Skip.IfNot(Environment.GetEnvironmentVariable("DURABLE_HISTORY_LIVE_TEST") == "1",
+            "Durable history live tests are not enabled.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var client = new CosmosClient(Environment.GetEnvironmentVariable("CosmosDbConnectionString"),
+            new CosmosClientOptions { Serializer = new HistoryCosmosSerializer(), ConnectionMode = ConnectionMode.Gateway });
+        var database = client.GetDatabase(Environment.GetEnvironmentVariable("CosmosDatabase"));
+        var previousRolling = Environment.GetEnvironmentVariable("CosmosTelegramMessagesContainer");
+        Container? fixture = null;
+        Container? rolling = null;
+        try
+        {
+            try
+            {
+                await database.ReadThroughputAsync(cancellationToken: timeout.Token);
+                throw new InvalidOperationException("Serverless verification failed; no fixture container created.");
+            }
+            catch (CosmosException error) when (error.StatusCode == HttpStatusCode.BadRequest
+                && (error.Message.Contains("not supported for serverless accounts", StringComparison.OrdinalIgnoreCase)
+                    || error.Message.Contains("not allowed in serverless accounts", StringComparison.OrdinalIgnoreCase)))
+            {
+            }
+            var name = "history-budget-test-" + Guid.NewGuid().ToString("N");
+            var properties = new ContainerProperties(name, "/chatId")
+            {
+                DefaultTimeToLive = 3600,
+                VectorEmbeddingPolicy = new VectorEmbeddingPolicy(new Collection<Embedding>
+                {
+                    new() { Path = "/embedding", DataType = VectorDataType.Float32, Dimensions = 512, DistanceFunction = DistanceFunction.Cosine },
+                }),
+            };
+            properties.IndexingPolicy.IncludedPaths.Add(new IncludedPath { Path = "/*" });
+            properties.IndexingPolicy.ExcludedPaths.Add(new ExcludedPath { Path = "/embedding/*" });
+            properties.IndexingPolicy.VectorIndexes.Add(new VectorIndexPath { Path = "/embedding", Type = VectorIndexType.QuantizedFlat });
+            fixture = (await database.CreateContainerAsync(properties, cancellationToken: timeout.Token)).Container;
+            var rollingName = "history-rolling-test-" + Guid.NewGuid().ToString("N");
+            rolling = (await database.CreateContainerAsync(new ContainerProperties(rollingName, "/chatId")
+                { DefaultTimeToLive = 3600 }, cancellationToken: timeout.Token)).Container;
+            Environment.SetEnvironmentVariable("CosmosTelegramMessagesContainer", rollingName);
+            await rolling.CreateItemAsync(new { id = "rolling", chatId = -1L, userId = 43L },
+                new PartitionKey(-1L), cancellationToken: timeout.Token);
+
+            var options = new HistoryOptions { Enabled = true, Chats = new HashSet<long> { -1 },
+                MessagesContainer = name, ChunksContainer = name };
+            var repository = new HistoryRepository(client, database.Id, options);
+            await repository.EnsureImportConsent(-1, 42, timeout.Token);
+            var source = new HistoryMessage { ChatId = -1, SourceChatId = -1, MessageId = 1, UserId = 42,
+                User = "Synthetic", Date = DateTime.UtcNow, Text = "A synthetic archive message.", Consented = true, Origin = "live" };
+            Assert.True(await repository.SaveMessage(source, timeout.Token));
+            var pending = (await repository.GetWork(-1, source.Bucket, timeout.Token))!;
+            pending.DueUtc = DateTime.UtcNow.AddMinutes(-1);
+            Assert.True(await repository.SaveWork(pending, timeout.Token));
+            await repository.SetConsent(-1, 43, false, timeout.Token, purging: true);
+
+            Assert.True(await repository.CanReserveBudget(0.1m, timeout.Token));
+            var reservation = await repository.ReserveBudget(4.95m, timeout.Token);
+            Assert.NotNull(reservation);
+            Assert.False(await repository.CanReserveBudget(0.1m, timeout.Token));
+            var indexer = new HistoryIndexer(repository, options, new ArchiveEmbeddingClient());
+            await indexer.Index(new(-1, pending.Id, pending.Version), timeout.Token);
+            Assert.Equal(pending.IndexedVersion, (await repository.GetWork(-1, pending.Id, timeout.Token))!.IndexedVersion);
+            var bus = Substitute.For<ServiceBusClient>();
+            var sender = Substitute.For<ServiceBusSender>();
+            bus.CreateSender(HistoryOptions.QueueName).Returns(sender);
+            var functions = new HistoryFunctions(repository, options, bus, indexer, new HistoryPrivacy(repository, options));
+            await functions.Dispatch(null!, timeout.Token);
+            await sender.DidNotReceive().SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>());
+            Assert.Null(await repository.GetPurgeEpoch(-1, 43, timeout.Token));
+            var deleted = await Assert.ThrowsAsync<CosmosException>(() =>
+                rolling.ReadItemAsync<object>("rolling", new PartitionKey(-1L), cancellationToken: timeout.Token));
+            Assert.Equal(HttpStatusCode.NotFound, deleted.StatusCode);
+
+            await repository.SettleBudget(reservation, 0, timeout.Token);
+            Assert.True(await repository.CanReserveBudget(0.1m, timeout.Token));
+            await functions.Dispatch(null!, timeout.Token);
+            await sender.Received().SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>());
+            await indexer.Index(new(-1, pending.Id, pending.Version), timeout.Token);
+            Assert.Equal(pending.Version, (await repository.GetWork(-1, pending.Id, timeout.Token))!.IndexedVersion);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CosmosTelegramMessagesContainer", previousRolling);
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            if (rolling != null) await rolling.DeleteContainerAsync(cancellationToken: cleanup.Token);
+            if (fixture != null) await fixture.DeleteContainerAsync(cancellationToken: cleanup.Token);
+        }
+    }
+
     [SkippableFact]
     public async Task HistoryQueueReferenceRoundtripUsesRealServiceBusWithoutTelegram()
     {

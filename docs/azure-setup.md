@@ -186,7 +186,10 @@ available in the archive, not that nothing happened. Generated paragraphs are
 shortened with an ellipsis when necessary to fit the recap into at most two
 Telegram messages. The recap has a “В этот день:” heading and expandable
 details where Telegram supports rich messages; otherwise it falls back to
-plain text.
+plain text. If no earlier consenting archive is available, a short message
+reports that no archive messages are available. If the history budget blocks
+reads, a different message reports that the archive is unavailable instead of
+claiming the day was empty. Either message consumes the daily delivery receipt.
 On February 28 in a
 non-leap year, both February 28 and 29 of leap years are included; on February
 29, non-leap years are explicitly identified. No vector index is required.
@@ -214,6 +217,10 @@ settles observed RU/embedding costs for indexing and retrieval, allowing source
 capture to continue when those operations pause. Crashed reservations remain
 conservatively charged. This is not a hard Azure billing cap; answer generation,
 storage, queue/Functions costs and unobserved operations are separate.
+When the budget is exhausted, pending indexing stays in the work manifest;
+dispatch pauses and queued indexing requests complete without retry storms.
+Dispatch resumes automatically when budget becomes available. Consent purges
+and index cleanup continue independently.
 
 `historyMessages` retains full original text, media metadata, source timestamps,
 consent records, activity counters, import checkpoints and indexing work intents.
@@ -549,8 +556,9 @@ Token counting is an estimate; retain a safety margin and use API-reported usage
 as authoritative. A larger context does not recover deleted history. Retention
 changes do not rewrite existing documents' TTLs; enable Cosmos container TTL
 for per-item expiration to take effect. Longer retention increases stored data
-and may increase request costs. Daily summaries and `/tldrtoday` still summarize
-the current UTC day, not the entire retention period.
+and may increase request costs. Daily summaries and `/tldrtoday` summarize
+the current UTC day, not the entire retention period. `/tldrtoday` asks for a
+brief topic index and truncates its combined output at 500 characters.
 
 Automatic message shrinking has been retired. Chat context and summaries use
 the preserved original text of surviving legacy shrunk records when available;
@@ -559,8 +567,8 @@ Missing or expired originals cannot be reconstructed without an external export.
 The legacy fields remain readable during the transition. Obsolete
 `ShrinkMinimumTokens` and `AzureWebJobs.ShrinkMessage.Disabled` settings can be
 removed after verifying the deployed function list no longer contains
-`ShrinkMessage`. Daily summaries, `/tldrtoday`, Telegram's 4,096-character send
-limit, delivery chunking, and reply-frequency/cooldown safeguards are unchanged.
+`ShrinkMessage`. Daily summaries, Telegram's 4,096-character send limit,
+delivery chunking, and reply-frequency/cooldown safeguards are unchanged.
 
 ## 2. Run live Azure tests locally
 

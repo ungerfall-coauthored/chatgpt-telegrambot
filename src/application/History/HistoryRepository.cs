@@ -78,6 +78,23 @@ public sealed class HistoryRepository : IHistoryConsent
         return ChangeBudget($"budget:{DateTime.UtcNow:yyyyMM}", Guid.NewGuid().ToString("N"), reserve, 0, cancellation);
     }
 
+    public async Task<bool> CanReserveBudget(decimal reserve, CancellationToken cancellation)
+    {
+        if (reserve <= 0) throw new ArgumentOutOfRangeException(nameof(reserve));
+        try
+        {
+            var read = await _messages.ReadItemAsync<HistoryUsage>(
+                $"budget:{DateTime.UtcNow:yyyyMM}", new PartitionKey(0), cancellationToken: cancellation);
+            RequestUnits += read.RequestCharge;
+            return read.Resource.UsedUsd + read.Resource.Reservations.Values.Sum() + reserve <= _options.MonthlyBudgetUsd;
+        }
+        catch (CosmosException error) when (error.StatusCode == HttpStatusCode.NotFound)
+        {
+            RequestUnits += error.RequestCharge;
+            return reserve <= _options.MonthlyBudgetUsd;
+        }
+    }
+
     public Task SettleBudget(HistoryReservation? reservation, decimal charge, CancellationToken cancellation)
     {
         if (charge < 0) throw new ArgumentOutOfRangeException(nameof(charge));

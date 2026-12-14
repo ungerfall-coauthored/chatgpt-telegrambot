@@ -210,6 +210,33 @@ public class OnThisDayLiveTests
                 interruptedSummary, executions, bot, NullLogger<OnThisDay>.Instance);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 interrupted.Compose(-1, new DateOnly(2025, 2, 28), timeout.Token));
+
+            var fallbackMessages = new List<string>();
+            var fallbackBot = Substitute.For<ITelegramBotClient>();
+            fallbackBot.SendRequest<Message>(
+                Arg.Do<SendMessageRequest>(request => fallbackMessages.Add(request.Text)),
+                Arg.Any<CancellationToken>()).Returns(new Message());
+            var fallbackExecutions = Substitute.For<ITimedTaskExecutionRepository>();
+            var emptyOptions = new HistoryOptions { Enabled = true, Chats = new HashSet<long> { -2 },
+                MessagesContainer = name, ChunksContainer = name };
+            var empty = new OnThisDay(new OnThisDayOptions { ChatId = -2 }, emptyOptions,
+                new HistoryRepository(cosmos, database.Id, emptyOptions), summary, fallbackExecutions, fallbackBot,
+                NullLogger<OnThisDay>.Instance,
+                new FixedTimeProvider(new DateTimeOffset(2025, 2, 27, 22, 0, 0, TimeSpan.Zero)));
+            await empty.Execute();
+            Assert.Contains("нет сообщений", Assert.Single(fallbackMessages));
+            await fallbackExecutions.Received(1).Create(
+                Arg.Is<TimedTaskExecution>(receipt => receipt.Id == "on-this-day:2025-02-28"),
+                Arg.Any<CancellationToken>());
+
+            var budgetOptions = new HistoryOptions { Enabled = true, Chats = new HashSet<long> { -1 },
+                MessagesContainer = name, ChunksContainer = name, MonthlyBudgetUsd = 0.01m };
+            var budget = new OnThisDay(new OnThisDayOptions { ChatId = -1 }, budgetOptions,
+                new HistoryRepository(cosmos, database.Id, budgetOptions), summary, fallbackExecutions, fallbackBot,
+                NullLogger<OnThisDay>.Instance);
+            await budget.Execute();
+            Assert.Contains("исчерпан лимит", fallbackMessages[1]);
+            Assert.DoesNotContain("нет сообщений", fallbackMessages[1]);
         }
         finally
         {
