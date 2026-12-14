@@ -1,10 +1,37 @@
 using System.Text.Json;
+using Microsoft.Azure.Cosmos;
 using Ungerfall.ChatGpt.TelegramBot.History;
 
 namespace Ungerfall.ChatGpt.TelegramBot.Tests;
 
 public class HistoryQueryTests
 {
+    [Fact]
+    public async Task HistoryQueryContinuesAfterHighRuPage()
+    {
+        var client = Substitute.For<CosmosClient>();
+        var container = Substitute.For<Container>();
+        client.GetContainer("test", "historyMessages").Returns(container);
+        var iterator = Substitute.For<FeedIterator<int>>();
+        var first = Substitute.For<FeedResponse<int>>();
+        var second = Substitute.For<FeedResponse<int>>();
+        first.RequestCharge.Returns(1001);
+        first.GetEnumerator().Returns(_ => ((IEnumerable<int>)new[] { 1 }).GetEnumerator());
+        second.RequestCharge.Returns(1);
+        second.GetEnumerator().Returns(_ => ((IEnumerable<int>)new[] { 2 }).GetEnumerator());
+        iterator.HasMoreResults.Returns(true, true, false);
+        iterator.ReadNextAsync(Arg.Any<CancellationToken>()).Returns(first, second);
+        container.GetItemQueryIterator<int>(Arg.Any<QueryDefinition>(), Arg.Any<string>(), Arg.Any<QueryRequestOptions>())
+            .Returns(iterator);
+        var repository = new HistoryRepository(client, "test",
+            new HistoryOptions { Enabled = true, Chats = new HashSet<long> { -1 } });
+
+        var rows = await repository.Query<int>(-1, new QueryDefinition("SELECT VALUE c.id FROM c"), 10, default);
+
+        Assert.Equal(new[] { 1, 2 }, rows);
+        Assert.Equal(1002, repository.RequestUnits);
+    }
+
     [Fact]
     public void SampleEvidenceCountsOnlyReturnedAuthorTextWithoutGuessingAliases()
     {

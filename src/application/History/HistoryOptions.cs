@@ -11,8 +11,6 @@ public sealed class HistoryOptions
     public IReadOnlySet<long> Chats { get; init; } = new HashSet<long>();
     public string MessagesContainer { get; init; } = "historyMessages";
     public string ChunksContainer { get; init; } = "historyChunks";
-    public decimal MonthlyBudgetUsd { get; init; } = 5;
-    public decimal ImportBudgetUsd { get; init; } = 2;
     public const long ReaderUserId = 66215515;
     public const string QueueName = "tgbot-history";
 
@@ -26,15 +24,11 @@ public sealed class HistoryOptions
             .Select(value => long.Parse(value, CultureInfo.InvariantCulture)).ToHashSet();
         if (enabled && (chats.Count == 0 || chats.Any(chat => chat >= 0)))
             throw new InvalidOperationException("History requires explicitly configured group chats.");
-        var monthly = decimal.Parse(Get("HistoryMonthlyBudgetUsd") ?? "5", CultureInfo.InvariantCulture);
-        var import = decimal.Parse(Get("HistoryImportBudgetUsd") ?? "2", CultureInfo.InvariantCulture);
-        if (monthly <= 0 || import <= 0) throw new InvalidOperationException("History budgets must be positive.");
         return new()
         {
             Enabled = enabled, Chats = chats,
             MessagesContainer = Get("HistoryMessagesContainer") ?? "historyMessages",
             ChunksContainer = Get("HistoryChunksContainer") ?? "historyChunks",
-            MonthlyBudgetUsd = monthly, ImportBudgetUsd = import,
         };
     }
 }

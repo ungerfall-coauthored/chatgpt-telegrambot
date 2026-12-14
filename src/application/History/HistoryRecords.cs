@@ -119,17 +119,6 @@ public sealed class HistoryChunk
     public float[] Embedding { get; set; } = [];
 }
 
-public sealed class HistoryUsage
-{
-    public string Id { get; set; } = "";
-    public long ChatId { get; set; }
-    public string Kind { get; set; } = "usage";
-    public decimal UsedUsd { get; set; }
-    public Dictionary<string, decimal> Reservations { get; set; } = new();
-}
-
-public sealed record HistoryReservation(string LedgerId, string Token);
-
 public sealed class HistorySweep
 {
     public string Id { get; set; } = "maintenance:sweep";

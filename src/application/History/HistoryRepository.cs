@@ -26,82 +26,6 @@ public sealed class HistoryRepository : IHistoryConsent
     private readonly Container _chunks;
     private readonly HistoryOptions _options;
     public double RequestUnits { get; private set; }
-    public static decimal RuCost(double units) => (decimal)units * 0.305m / 1000000;
-
-    private async Task<HistoryReservation?> ChangeBudget(string id, string? token, decimal? reserve,
-        decimal charge, CancellationToken cancellation)
-    {
-        var partition = new PartitionKey(0);
-        for (var attempt = 0; attempt < 12; attempt++)
-        {
-            HistoryUsage ledger;
-            string? etag = null;
-            try
-            {
-                var read = await _messages.ReadItemAsync<HistoryUsage>(id, partition, cancellationToken: cancellation);
-                RequestUnits += read.RequestCharge;
-                ledger = read.Resource;
-                etag = read.ETag;
-            }
-            catch (CosmosException error) when (error.StatusCode == HttpStatusCode.NotFound)
-            {
-                RequestUnits += error.RequestCharge;
-                ledger = new HistoryUsage { Id = id, ChatId = 0 };
-            }
-            if (reserve != null)
-            {
-                if (ledger.UsedUsd + ledger.Reservations.Values.Sum() + reserve > _options.MonthlyBudgetUsd) return null;
-                ledger.Reservations.Add(token!, reserve.Value);
-            }
-            else if (token != null && !ledger.Reservations.Remove(token)) return null;
-            ledger.UsedUsd += charge;
-            try
-            {
-                var written = etag == null
-                    ? await _messages.CreateItemAsync(ledger, partition, cancellationToken: cancellation)
-                    : await _messages.ReplaceItemAsync(ledger, id, partition,
-                        new ItemRequestOptions { IfMatchEtag = etag }, cancellation);
-                RequestUnits += written.RequestCharge;
-                return new(id, token ?? "");
-            }
-            catch (CosmosException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed)
-            {
-                RequestUnits += error.RequestCharge;
-            }
-        }
-        throw new InvalidOperationException("History budget contention exceeded its retry limit.");
-    }
-
-    public Task<HistoryReservation?> ReserveBudget(decimal reserve, CancellationToken cancellation)
-    {
-        if (reserve <= 0) throw new ArgumentOutOfRangeException(nameof(reserve));
-        return ChangeBudget($"budget:{DateTime.UtcNow:yyyyMM}", Guid.NewGuid().ToString("N"), reserve, 0, cancellation);
-    }
-
-    public async Task<bool> CanReserveBudget(decimal reserve, CancellationToken cancellation)
-    {
-        if (reserve <= 0) throw new ArgumentOutOfRangeException(nameof(reserve));
-        try
-        {
-            var read = await _messages.ReadItemAsync<HistoryUsage>(
-                $"budget:{DateTime.UtcNow:yyyyMM}", new PartitionKey(0), cancellationToken: cancellation);
-            RequestUnits += read.RequestCharge;
-            return read.Resource.UsedUsd + read.Resource.Reservations.Values.Sum() + reserve <= _options.MonthlyBudgetUsd;
-        }
-        catch (CosmosException error) when (error.StatusCode == HttpStatusCode.NotFound)
-        {
-            RequestUnits += error.RequestCharge;
-            return reserve <= _options.MonthlyBudgetUsd;
-        }
-    }
-
-    public Task SettleBudget(HistoryReservation? reservation, decimal charge, CancellationToken cancellation)
-    {
-        if (charge < 0) throw new ArgumentOutOfRangeException(nameof(charge));
-        return ChangeBudget(reservation?.LedgerId ?? $"budget:{DateTime.UtcNow:yyyyMM}", reservation?.Token,
-            null, charge, cancellation);
-    }
-
     public HistoryRepository(CosmosClient client, string database, HistoryOptions options)
     {
         _options = options;
@@ -473,12 +397,11 @@ public sealed class HistoryRepository : IHistoryConsent
     }
 
     public async Task<IReadOnlyList<T>> Query<T>(long chat, QueryDefinition query, int maximum,
-        CancellationToken cancellation, bool chunks = false, double ruLimit = 1000)
+        CancellationToken cancellation, bool chunks = false)
     {
         Scope(chat);
         if (maximum is < 1 or > 5000) throw new ArgumentOutOfRangeException(nameof(maximum));
         var result = new List<T>();
-        double charge = 0;
         using var pages = (chunks ? _chunks : _messages).GetItemQueryIterator<T>(query,
             requestOptions: new QueryRequestOptions
             {
@@ -487,10 +410,8 @@ public sealed class HistoryRepository : IHistoryConsent
             });
         while (pages.HasMoreResults)
         {
-            if (charge >= ruLimit) throw new InvalidOperationException("History query RU budget exceeded; result is incomplete.");
             var page = await pages.ReadNextAsync(cancellation);
             RequestUnits += page.RequestCharge;
-            charge += page.RequestCharge;
             result.AddRange(page);
             if (result.Count > maximum) throw new InvalidOperationException("History query result limit exceeded; result is incomplete.");
         }
