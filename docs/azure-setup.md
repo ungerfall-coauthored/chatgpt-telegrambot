@@ -187,14 +187,11 @@ shortened with an ellipsis when necessary to fit the recap into at most two
 Telegram messages. The recap has a “В этот день:” heading and expandable
 details where Telegram supports rich messages; otherwise it falls back to
 plain text. If no earlier consenting archive is available, a short message
-reports that no archive messages are available. If the history budget blocks
-reads, a different message reports that the archive is unavailable instead of
-claiming the day was empty. Either message consumes the daily delivery receipt.
-On February 28 in a
+reports that no archive messages are available. This message consumes the daily
+delivery receipt. On February 28 in a
 non-leap year, both February 28 and 29 of leap years are included; on February
 29, non-leap years are explicitly identified. No vector index is required.
-It uses the monthly history RU budget; model usage has separate charges. Consent
-is rechecked before and after generation and immediately before each delivery. A
+Consent is rechecked before and after generation and immediately before each delivery. A
 deterministic daily receipt is claimed before delivery; a consent change,
 ambiguous delivery or crash after the claim requires manual reconciliation
 rather than an automatic duplicate.
@@ -212,15 +209,8 @@ does not restore tombstones. Copies already sent to Telegram or AI providers
 cannot be recalled. Ordinary group deletion updates are not delivered by
 Telegram, so the archive cannot infer deletions from message-ID gaps.
 
-`HistoryMonthlyBudgetUsd` defaults to `5`. A shared UTC-month ledger reserves and
-settles observed RU/embedding costs for indexing and retrieval, allowing source
-capture to continue when those operations pause. Crashed reservations remain
-conservatively charged. This is not a hard Azure billing cap; answer generation,
-storage, queue/Functions costs and unobserved operations are separate.
-When the budget is exhausted, pending indexing stays in the work manifest;
-dispatch pauses and queued indexing requests complete without retry storms.
-Dispatch resumes automatically when budget becomes available. Consent purges
-and index cleanup continue independently.
+History capture, retrieval, indexing, recaps and imports do not use application-side
+spending or RU limits. Monitor their Azure charges through Cost Management.
 
 `historyMessages` retains full original text, media metadata, source timestamps,
 consent records, activity counters, import checkpoints and indexing work intents.
@@ -261,10 +251,7 @@ coverage with `--verify-telegram`; no human Telegram interaction is required.
 Enable capture before the full backfill. `--max-messages=256` creates a bounded
 source checkpoint for RU/latency calibration without marking the export complete.
 
-`HistoryImportBudgetUsd` defaults to `2`. This is a stop-after-observed
-source-operation RU guard at $0.305/million RUs, not a hard billing cap or a
-budget covering embeddings, storage and other Azure services. Review the budget
-before resuming a budget-stopped import. Do not upload archives, settings,
+Do not upload archives, settings,
 identities or original text into Git, CI, logs or test failure output.
 
 ```sh

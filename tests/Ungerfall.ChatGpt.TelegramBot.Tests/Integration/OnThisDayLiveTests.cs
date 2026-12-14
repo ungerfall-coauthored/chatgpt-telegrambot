@@ -50,6 +50,12 @@ public class OnThisDayLiveTests
             {
                 DefaultTimeToLive = 3600,
             }, cancellationToken: timeout.Token)).Container;
+            var ledgerId = $"budget:{DateTime.UtcNow:yyyyMM}";
+            var ledger = await fixture.CreateItemAsync(new
+            {
+                id = ledgerId, chatId = 0, kind = "usage", usedUsd = 1000000m,
+                reservations = new Dictionary<string, decimal> { ["old-reservation"] = 1m },
+            }, new PartitionKey(0), cancellationToken: timeout.Token);
             var options = new HistoryOptions { Enabled = true, Chats = new HashSet<long> { -1 },
                 MessagesContainer = name, ChunksContainer = name };
             var history = new HistoryRepository(cosmos, database.Id, options);
@@ -229,14 +235,9 @@ public class OnThisDayLiveTests
                 Arg.Is<TimedTaskExecution>(receipt => receipt.Id == "on-this-day:2025-02-28"),
                 Arg.Any<CancellationToken>());
 
-            var budgetOptions = new HistoryOptions { Enabled = true, Chats = new HashSet<long> { -1 },
-                MessagesContainer = name, ChunksContainer = name, MonthlyBudgetUsd = 0.01m };
-            var budget = new OnThisDay(new OnThisDayOptions { ChatId = -1 }, budgetOptions,
-                new HistoryRepository(cosmos, database.Id, budgetOptions), summary, fallbackExecutions, fallbackBot,
-                NullLogger<OnThisDay>.Instance);
-            await budget.Execute();
-            Assert.Contains("исчерпан лимит", fallbackMessages[1]);
-            Assert.DoesNotContain("нет сообщений", fallbackMessages[1]);
+            var unchangedLedger = await fixture.ReadItemAsync<System.Text.Json.JsonElement>(
+                ledgerId, new PartitionKey(0), cancellationToken: timeout.Token);
+            Assert.Equal(ledger.ETag, unchangedLedger.ETag);
         }
         finally
         {

@@ -106,8 +106,6 @@ public sealed class HistoryTools(CosmosClient client, string database, HistoryOp
     {
         if (!IsAuthorized(context)) return new("error", "forbidden", "History is restricted to the pilot reader and opted-in chat.");
         var repository = new HistoryRepository(client, database, options);
-        HistoryReservation? reservation = null;
-        var tokens = 0;
         try
         {
             if (json.Length > 40000) throw new ArgumentException("Arguments are too large.");
@@ -122,8 +120,6 @@ public sealed class HistoryTools(CosmosClient client, string database, HistoryOp
                 "history_coverage" => Array.Empty<string>(),
                 _ => throw new ArgumentException("Unknown history tool."),
             });
-            reservation = await repository.ReserveBudget(0.01m, cancellation);
-            if (reservation == null) return new("error", "history_budget", "History reads are paused by the monthly budget; source capture continues.");
             var authors = (await repository.Query<long>(context.ChatId, new QueryDefinition(
                 "SELECT VALUE c.userId FROM c WHERE c.kind = 'consent' AND c.granted = true"), 5000, cancellation)).ToArray();
             object data;
@@ -187,7 +183,6 @@ public sealed class HistoryTools(CosmosClient client, string database, HistoryOp
                 var text = args.GetProperty("query").GetString()!;
                 if (string.IsNullOrWhiteSpace(text) || text.Length > 4000) throw new ArgumentException("Invalid search text.");
                 var embedded = await embeddings.Embed(new[] { text }, cancellation);
-                tokens = embedded.Tokens;
                 var candidates = await repository.Query<HistoryChunk>(context.ChatId, new QueryDefinition(
                     "SELECT TOP 12 * FROM c WHERE c.profile = @profile"
                     + (context.ThreadId == null ? "" : " AND c.threadId = @thread")
@@ -244,14 +239,6 @@ public sealed class HistoryTools(CosmosClient client, string database, HistoryOp
         catch (Exception error) when (error is ArgumentException or JsonException or InvalidOperationException or FormatException or OverflowException or KeyNotFoundException)
         {
             return new("error", "invalid_query", "Unsupported history query, cursor or bounded result. Use permitted clauses and narrow the scope; no incomplete total is returned.");
-        }
-        finally
-        {
-            if (reservation != null)
-            {
-                using var billing = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                await repository.SettleBudget(reservation, HistoryRepository.RuCost(repository.RequestUnits + 7) + tokens * 0.027m / 1000000, billing.Token);
-            }
         }
     }
 }

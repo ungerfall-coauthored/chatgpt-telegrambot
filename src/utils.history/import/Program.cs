@@ -105,15 +105,11 @@ async Task Flush()
     if (allowed.Length > 0) await repository.SaveBatch(allowed, timeout.Token, manifest);
     else await repository.SaveImport(manifest, timeout.Token);
     batch.Clear();
-    if ((decimal)manifest.ObservedRu * 0.305m / 1000000 > options.ImportBudgetUsd)
-        throw new InvalidOperationException("Import observed RU budget reached; checkpoint saved. Resume only after budget review.");
     if (manifest.ProcessedEntries % 4096 == 0)
         Console.WriteLine($"Import progress: entries={manifest.ProcessedEntries}; observedRU={repository.RequestUnits:F2}.");
 }
 try
 {
-    if (!dry && (decimal)previousRu * 0.305m / 1000000 > options.ImportBudgetUsd)
-        throw new InvalidOperationException("Import budget was already reached; review it before resuming.");
     while (reader.ReadNext(out var entry))
     {
         if (reader.ChatId != chat) throw new InvalidOperationException("Export chat differs from the configured target.");

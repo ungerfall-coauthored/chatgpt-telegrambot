@@ -1,4 +1,8 @@
 using System.Net;
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Azure.Cosmos;
 using Ungerfall.ChatGpt.TelegramBot.History;
 using System.Collections.ObjectModel;
@@ -277,7 +281,6 @@ public class DurableHistoryLiveTests
                     .WithParameter("@profile", ArchiveEmbeddingClient.Profile), 10, timeout.Token, chunks: true);
             Assert.Equal(indexed.ActiveChunks, remaining.Select(chunk => chunk.Id));
             Assert.Equal(512, Assert.Single(remaining).Embedding.Length);
-            Assert.Null(await repository.ReserveBudget(5, timeout.Token));
             var tools = new HistoryTools(client, database.Id, options, new ArchiveEmbeddingClient());
             var reader = new Ungerfall.ChatGpt.TelegramBot.Storage.StorageContext(-1, HistoryOptions.ReaderUserId, 5000, "Count activity");
             var counted = await tools.Execute("history_query",
@@ -597,7 +600,7 @@ public class DurableHistoryLiveTests
         }
     }
     [SkippableFact]
-    public async Task ExhaustedBudgetPausesIndexingButPreservesPurgesAndResumes()
+    public async Task OldExhaustedLedgerDoesNotBlockHistoryOrImports()
     {
         Skip.IfNot(Environment.GetEnvironmentVariable("DURABLE_HISTORY_LIVE_TEST") == "1",
             "Durable history live tests are not enabled.");
@@ -620,7 +623,7 @@ public class DurableHistoryLiveTests
                     || error.Message.Contains("not allowed in serverless accounts", StringComparison.OrdinalIgnoreCase)))
             {
             }
-            var name = "history-budget-test-" + Guid.NewGuid().ToString("N");
+            var name = "history-ledger-test-" + Guid.NewGuid().ToString("N");
             var properties = new ContainerProperties(name, "/chatId")
             {
                 DefaultTimeToLive = 3600,
@@ -633,6 +636,12 @@ public class DurableHistoryLiveTests
             properties.IndexingPolicy.ExcludedPaths.Add(new ExcludedPath { Path = "/embedding/*" });
             properties.IndexingPolicy.VectorIndexes.Add(new VectorIndexPath { Path = "/embedding", Type = VectorIndexType.QuantizedFlat });
             fixture = (await database.CreateContainerAsync(properties, cancellationToken: timeout.Token)).Container;
+            var ledgerId = $"budget:{DateTime.UtcNow:yyyyMM}";
+            var ledger = await fixture.CreateItemAsync(new
+            {
+                id = ledgerId, chatId = 0, kind = "usage", usedUsd = 1000000m,
+                reservations = new Dictionary<string, decimal> { ["old-reservation"] = 1m },
+            }, new PartitionKey(0), cancellationToken: timeout.Token);
             var rollingName = "history-rolling-test-" + Guid.NewGuid().ToString("N");
             rolling = (await database.CreateContainerAsync(new ContainerProperties(rollingName, "/chatId")
                 { DefaultTimeToLive = 3600 }, cancellationToken: timeout.Token)).Container;
@@ -644,38 +653,47 @@ public class DurableHistoryLiveTests
                 MessagesContainer = name, ChunksContainer = name };
             var repository = new HistoryRepository(client, database.Id, options);
             await repository.EnsureImportConsent(-1, 42, timeout.Token);
-            var source = new HistoryMessage { ChatId = -1, SourceChatId = -1, MessageId = 1, UserId = 42,
-                User = "Synthetic", Date = DateTime.UtcNow, Text = "A synthetic archive message.", Consented = true, Origin = "live" };
-            Assert.True(await repository.SaveMessage(source, timeout.Token));
+            await new HistoryCapture(repository, options).Capture(new Telegram.Bot.Types.Update
+            {
+                Id = 1,
+                Message = new Telegram.Bot.Types.Message
+                {
+                    Id = 1, Chat = new Telegram.Bot.Types.Chat { Id = -1 },
+                    From = new Telegram.Bot.Types.User { Id = 42, FirstName = "Synthetic" },
+                    Date = DateTime.UtcNow, Text = "A synthetic archive message.",
+                },
+            }, timeout.Token);
+            var source = (await repository.GetMessage(-1, "message:-1:1", timeout.Token))!;
+            Assert.NotNull(source);
             var pending = (await repository.GetWork(-1, source.Bucket, timeout.Token))!;
             pending.DueUtc = DateTime.UtcNow.AddMinutes(-1);
             Assert.True(await repository.SaveWork(pending, timeout.Token));
             await repository.SetConsent(-1, 43, false, timeout.Token, purging: true);
 
-            Assert.True(await repository.CanReserveBudget(0.1m, timeout.Token));
-            var reservation = await repository.ReserveBudget(4.95m, timeout.Token);
-            Assert.NotNull(reservation);
-            Assert.False(await repository.CanReserveBudget(0.1m, timeout.Token));
+            var tools = new HistoryTools(client, database.Id, options, new ArchiveEmbeddingClient());
+            var reader = new Ungerfall.ChatGpt.TelegramBot.Storage.StorageContext(-1, HistoryOptions.ReaderUserId, 5000, "Count activity");
+            var result = await tools.Execute("history_query",
+                """{"select":"VALUE COUNT(1)","predicate":"","groupBy":null,"orderBy":null,"limit":1,"cursor":null}""",
+                reader, timeout.Token);
+            Assert.Equal("ok", result.Status);
             var indexer = new HistoryIndexer(repository, options, new ArchiveEmbeddingClient());
-            await indexer.Index(new(-1, pending.Id, pending.Version), timeout.Token);
-            Assert.Equal(pending.IndexedVersion, (await repository.GetWork(-1, pending.Id, timeout.Token))!.IndexedVersion);
             var bus = Substitute.For<ServiceBusClient>();
             var sender = Substitute.For<ServiceBusSender>();
             bus.CreateSender(HistoryOptions.QueueName).Returns(sender);
             var functions = new HistoryFunctions(repository, options, bus, indexer, new HistoryPrivacy(repository, options));
             await functions.Dispatch(null!, timeout.Token);
-            await sender.DidNotReceive().SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>());
+            await sender.Received().SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>());
             Assert.Null(await repository.GetPurgeEpoch(-1, 43, timeout.Token));
             var deleted = await Assert.ThrowsAsync<CosmosException>(() =>
                 rolling.ReadItemAsync<object>("rolling", new PartitionKey(-1L), cancellationToken: timeout.Token));
             Assert.Equal(HttpStatusCode.NotFound, deleted.StatusCode);
 
-            await repository.SettleBudget(reservation, 0, timeout.Token);
-            Assert.True(await repository.CanReserveBudget(0.1m, timeout.Token));
-            await functions.Dispatch(null!, timeout.Token);
-            await sender.Received().SendMessageAsync(Arg.Any<ServiceBusMessage>(), Arg.Any<CancellationToken>());
             await indexer.Index(new(-1, pending.Id, pending.Version), timeout.Token);
             Assert.Equal(pending.Version, (await repository.GetWork(-1, pending.Id, timeout.Token))!.IndexedVersion);
+            var unchangedLedger = await fixture.ReadItemAsync<System.Text.Json.JsonElement>(
+                ledgerId, new PartitionKey(0), cancellationToken: timeout.Token);
+            Assert.Equal(ledger.ETag, unchangedLedger.ETag);
+            await VerifyImportResumesWithoutRuBudget(fixture, name, timeout.Token);
         }
         finally
         {
@@ -683,6 +701,60 @@ public class DurableHistoryLiveTests
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             if (rolling != null) await rolling.DeleteContainerAsync(cancellationToken: cleanup.Token);
             if (fixture != null) await fixture.DeleteContainerAsync(cancellationToken: cleanup.Token);
+        }
+    }
+
+    private static async Task VerifyImportResumesWithoutRuBudget(Container fixture, string containerName, CancellationToken cancellation)
+    {
+        const long chat = -1000000000123;
+        var path = Path.Combine(Path.GetTempPath(), $"history-import-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var file = File.Create(path))
+            using (var archive = new ZipArchive(file, ZipArchiveMode.Create))
+            using (var writer = new StreamWriter(archive.CreateEntry("result.json").Open(), new UTF8Encoding(false)))
+                await writer.WriteAsync("""{"id":123,"type":"private_supergroup","messages":[{"id":1,"type":"message","date_unixtime":"1704067200","from_id":"user42","text":"Synthetic imported message"}]}""");
+            string hash;
+            using (var input = File.OpenRead(path)) hash = Convert.ToHexString(SHA256.HashData(input));
+            await fixture.CreateItemAsync(new HistoryImport
+            {
+                Id = "import:" + hash, ChatId = chat, ArchiveHash = hash, ObservedRu = 1000000000,
+            }, new PartitionKey(chat), cancellationToken: cancellation);
+
+            var root = new DirectoryInfo(AppContext.BaseDirectory);
+            while (root != null && !File.Exists(Path.Combine(root.FullName, "src", "utils.history", "import", "import.csproj")))
+                root = root.Parent;
+            Assert.NotNull(root);
+            var start = new ProcessStartInfo("dotnet")
+            {
+                WorkingDirectory = root.FullName,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            foreach (var argument in new[] { "run", "--project", "src/utils.history/import/import.csproj", "-c", "Release",
+                         "--no-restore", "--", "--confirm-consent" })
+                start.ArgumentList.Add(argument);
+            start.Environment["HISTORY_EXPORT"] = path;
+            start.Environment["HistoryEnabled"] = "true";
+            start.Environment["HistoryChats"] = chat.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            start.Environment["HistoryMessagesContainer"] = containerName;
+            start.Environment["HistoryChunksContainer"] = containerName;
+            using var process = Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEndAsync(cancellation);
+            var error = process.StandardError.ReadToEndAsync(cancellation);
+            try { await process.WaitForExitAsync(cancellation); }
+            catch (OperationCanceledException) { process.Kill(entireProcessTree: true); throw; }
+            await Task.WhenAll(output, error);
+            Assert.True(process.ExitCode == 0, $"Synthetic history import failed with exit code {process.ExitCode}.");
+            var completed = await fixture.ReadItemAsync<HistoryImport>("import:" + hash, new PartitionKey(chat),
+                cancellationToken: cancellation);
+            Assert.True(completed.Resource.Completed);
+            Assert.Equal(1, completed.Resource.Messages);
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 

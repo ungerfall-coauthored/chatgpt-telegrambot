@@ -9,7 +9,6 @@ public sealed class HistoryCapture(HistoryRepository repository, HistoryOptions 
 {
     public async Task Capture(Update update, CancellationToken cancellation)
     {
-        var before = repository.RequestUnits;
         var source = update.Message ?? update.EditedMessage;
         if (source == null || !options.Allows(source.Chat.Id) || source.Id <= 0 || source.SenderChat != null
             || source.From is not { IsBot: false } author)
@@ -30,6 +29,5 @@ public sealed class HistoryCapture(HistoryRepository repository, HistoryOptions 
             Origin = "live", UpdateId = update.Id, Consented = true, Forwarded = source.ForwardOrigin != null,
         };
         await repository.SaveMessage(record, cancellation);
-        await repository.SettleBudget(null, HistoryRepository.RuCost(repository.RequestUnits - before + 7), cancellation);
     }
 }
